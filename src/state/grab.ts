@@ -1,5 +1,5 @@
 /**
- * Explicit state machine for sending one torrent to Transmission.
+ * Explicit state machine for sending one torrent to the download client.
  *
  *   idle ──GRAB_STARTED──▶ sending ──GRAB_SUCCEEDED──▶ added | duplicate
  *                              └──GRAB_FAILED──▶ error ──GRAB_RESET──▶ idle
@@ -61,7 +61,7 @@ export function grabReducer(map: GrabMap, event: GrabEvent): GrabMap {
 export const selectGrab = (map: GrabMap, bookId: string): GrabState =>
   map[bookId] ?? IDLE_GRAB;
 
-/** Ids worth remembering across sessions (already in Transmission). */
+/** Ids worth remembering across sessions (already in the download client). */
 export function selectPersistedGrabs(map: GrabMap): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [id, state] of Object.entries(map)) {

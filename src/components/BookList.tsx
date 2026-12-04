@@ -10,9 +10,10 @@ interface BookListProps {
   onGrab: (book: Book) => void;
   onRetry: (bookId: string) => void;
   mamBaseUrl: string;
+  clientLabel: string;
 }
 
-export function BookList({ books, grabs, onGrab, onRetry, mamBaseUrl }: BookListProps) {
+export function BookList({ books, grabs, onGrab, onRetry, mamBaseUrl, clientLabel }: BookListProps) {
   return (
     <div className="grid" data-testid="results">
       {books.map((book) => (
@@ -23,6 +24,7 @@ export function BookList({ books, grabs, onGrab, onRetry, mamBaseUrl }: BookList
           onGrab={onGrab}
           onRetry={onRetry}
           mamBaseUrl={mamBaseUrl}
+          clientLabel={clientLabel}
         />
       ))}
     </div>

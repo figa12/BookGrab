@@ -172,9 +172,9 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
             {server ? (
               <span
                 className="pill-status"
-                data-status={server.mamTokenConfigured && server.transmissionConfigured ? "ok" : "error"}
+                data-status={server.mamTokenConfigured && server.downloadClient.configured ? "ok" : "error"}
               >
-                {server.mamTokenConfigured && server.transmissionConfigured ? "Ready" : "Needs setup"}
+                {server.mamTokenConfigured && server.downloadClient.configured ? "Ready" : "Needs setup"}
               </span>
             ) : (
               <span className="pill-status">…</span>
@@ -183,7 +183,30 @@ function SettingsDialog({ onClose }: { onClose: () => void }) {
           {server && (
             <>
               <div>MAM session: {server.mamTokenConfigured ? "configured" : "not configured"}</div>
-              <div>Transmission: {server.transmissionConfigured ? "configured" : "not configured"}</div>
+              <div data-testid="download-client-status" data-kind={server.downloadClient.kind}>
+                Download client: {server.downloadClient.label} (
+                {server.downloadClient.configured ? "configured" : "not configured"})
+              </div>
+              <div
+                data-testid="library-import-status"
+                data-enabled={String(server.libraryImport.enabled)}
+                data-waiting={server.libraryImport.waiting}
+                data-copied={server.libraryImport.copied}
+                data-failed={server.libraryImport.failed}
+              >
+                {server.libraryImport.enabled ? (
+                  <>
+                    Library import:{" "}
+                    {Object.entries(server.libraryImport.targets)
+                      .map(([category, path]) => `${category}s → ${path}`)
+                      .join(", ")}
+                    . {server.libraryImport.waiting} waiting, {server.libraryImport.copied} copied
+                    {server.libraryImport.failed > 0 && `, ${server.libraryImport.failed} failed`}
+                  </>
+                ) : (
+                  "Library import: off"
+                )}
+              </div>
               {server.keepalive && (
                 <div>
                   Last MAM keepalive {formatTime(server.keepalive.at)}:{" "}

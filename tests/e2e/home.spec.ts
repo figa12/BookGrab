@@ -30,7 +30,12 @@ test.describe("home", () => {
     const res = await request.get("/api/status");
     expect(res.ok()).toBe(true);
     const body = await res.json();
-    expect(body).toMatchObject({ ok: true, mamTokenConfigured: true, transmissionConfigured: true });
+    expect(body).toMatchObject({
+      ok: true,
+      mamTokenConfigured: true,
+      downloadClient: { kind: "transmission", label: "Transmission", configured: true },
+      libraryImport: { enabled: false, waiting: 0, copied: 0, failed: 0 },
+    });
     expect(JSON.stringify(body)).not.toContain("mock-token");
   });
 

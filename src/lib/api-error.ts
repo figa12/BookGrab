@@ -25,11 +25,12 @@ function defaultStatus(code: ApiErrorCode): number {
     case "BAD_REQUEST":
       return 400;
     case "MAM_NOT_CONFIGURED":
+    case "DOWNLOAD_CLIENT_NOT_CONFIGURED":
       return 503;
     case "MAM_AUTH":
       return 502;
     case "MAM_UPSTREAM":
-    case "TRANSMISSION_UPSTREAM":
+    case "DOWNLOAD_CLIENT_UPSTREAM":
       return 502;
     case "INTERNAL":
       return 500;

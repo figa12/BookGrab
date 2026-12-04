@@ -39,7 +39,8 @@ export type ApiErrorCode =
   | "MAM_NOT_CONFIGURED"
   | "MAM_AUTH"
   | "MAM_UPSTREAM"
-  | "TRANSMISSION_UPSTREAM"
+  | "DOWNLOAD_CLIENT_NOT_CONFIGURED"
+  | "DOWNLOAD_CLIENT_UPSTREAM"
   | "INTERNAL";
 
 export interface ApiError {
@@ -51,8 +52,31 @@ export interface ApiError {
 export interface GrabResponse {
   success: true;
   message: string;
-  /** True when Transmission already had this torrent. */
+  /** True when the download client already had this torrent. */
   duplicate: boolean;
+  /** True when the finished download will be copied into the library import folder. */
+  importQueued: boolean;
+}
+
+export type DownloadClientKind = "transmission" | "deluge";
+
+export interface DownloadClientSummary {
+  kind: DownloadClientKind;
+  /** Display name, e.g. "Deluge". */
+  label: string;
+  configured: boolean;
+}
+
+/** Status of one queued copy from the seeding folder into the library import folder. */
+export type ImportJobStatus = "waiting" | "copied" | "failed";
+
+export interface LibraryImportSummary {
+  /** True when at least one category has an import folder configured. */
+  enabled: boolean;
+  targets: Partial<Record<BookCategory, string>>;
+  waiting: number;
+  copied: number;
+  failed: number;
 }
 
 export interface KeepaliveResponse {
@@ -67,7 +91,8 @@ export interface StatusResponse {
   ok: true;
   version: string;
   mamTokenConfigured: boolean;
-  transmissionConfigured: boolean;
+  downloadClient: DownloadClientSummary;
+  libraryImport: LibraryImportSummary;
   keepalive: {
     at: string;
     success: boolean;
