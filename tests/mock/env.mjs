@@ -23,7 +23,8 @@ export const mockAppEnv = {
 /**
  * Scratch folders for the Deluge + library import e2e project: the mock Deluge
  * "downloads" into DOWNLOADS and BookGrab copies finished books into LIBRARY,
- * standing in for a seeding folder and a Grimmory import folder.
+ * standing in for a seeding folder and the Grimmory (ebooks) and
+ * Audiobookshelf (audiobooks) library folders.
  */
 export const E2E_DELUGE_ROOT = resolve(process.env.E2E_DELUGE_ROOT ?? ".e2e-tmp/deluge");
 export const E2E_DELUGE_DIRS = {

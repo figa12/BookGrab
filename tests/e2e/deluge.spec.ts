@@ -101,6 +101,8 @@ test.describe("Deluge + library import", () => {
     await mock.complete(request);
     expect((await runImport(request)).run.copied).toBe(1);
     expect(existsSync(join(E2E_DELUGE_DIRS.library, "audiobooks", torrent.name))).toBe(true);
+    // The ebook library (Grimmory) never sees audiobooks (Audiobookshelf).
+    expect(existsSync(join(E2E_DELUGE_DIRS.library, "ebooks", torrent.name))).toBe(false);
   });
 
   test("reports a torrent Deluge already has without copying it twice", async ({ page, request }) => {

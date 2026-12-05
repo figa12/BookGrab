@@ -253,7 +253,7 @@ Unit tests that need the mock start their own copy on a separate port
 Unit + e2e are the gate, but also look at the result: `E2E_VIDEO=1 npm run
 test:e2e` records every test; `npx playwright show-report` opens traces.
 CI publishes the Docker image to `ghcr.io/<owner>/bookgrab` on `main` and tags.
-`docker-compose.unraid.yml` is the reference deployment (Deluge + Grimmory import).
+`docker-compose.unraid.yml` is the reference deployment (Deluge; ebooks copied to Grimmory, audiobooks to Audiobookshelf).
 
 ## Next.js docs for this exact version
 

@@ -1,8 +1,9 @@
-# BookGrab on Unraid with binhex-delugevpn and a library import folder (e.g. Grimmory).
+# BookGrab on Unraid with binhex-delugevpn, Grimmory (ebooks) and Audiobookshelf (audiobooks).
 #
 # Flow: BookGrab sends the torrent to Deluge, which downloads into your seeding
-# folder. When it finishes, BookGrab copies it into the library's import folder;
-# the original stays put and keeps seeding, whatever the library does with its copy.
+# folder. When it finishes, BookGrab copies it to the right library: ebooks into
+# Grimmory's import folder, audiobooks into an Audiobookshelf library folder.
+# The original stays put and keeps seeding, whatever the library does with its copy.
 #
 # Replace every <...> below. Paths on the left of ":" are Unraid host paths.
 #
@@ -32,15 +33,17 @@ services:
       # so translate Deluge's /data/... into BookGrab's /downloads/...
       - DOWNLOAD_PATH_MAP=/data=/downloads
 
-      # Where finished downloads get copied, as paths INSIDE this container.
-      # Both can point at the same drop folder; leave one out to not import
-      # that category. Copies are staged in a hidden ".bookgrab-<hash>.partial"
-      # folder next to the target and renamed into place when complete.
-      - EBOOK_IMPORT_PATH=/import
-      - AUDIOBOOK_IMPORT_PATH=/import
+      # Where finished downloads get copied, as paths INSIDE this container
+      # (mounted below). Leave one out to not import that category. Copies are
+      # staged in a hidden ".bookgrab-<hash>.partial" folder next to the target
+      # and renamed into place when complete (Audiobookshelf's folder watcher
+      # skips dot-folders), so the library never sees a half-copied book.
+      - EBOOK_IMPORT_PATH=/import/ebooks
+      - AUDIOBOOK_IMPORT_PATH=/import/audiobooks
       # - IMPORT_POLL_INTERVAL_SECONDS=60
     volumes:
       - /mnt/user/appdata/bookgrab:/data          # MAM session + import queue (must be writable by 99:100)
       - <unraid-downloads>:/downloads:ro          # the folder delugevpn maps to /data (read-only is enough)
-      - <grimmory-import-folder>:/import          # e.g. Grimmory's bookdrop folder
+      - <grimmory-import-folder>:/import/ebooks             # Grimmory's bookdrop folder
+      - <audiobookshelf-library-folder>:/import/audiobooks  # a folder of an Audiobookshelf library
     restart: unless-stopped

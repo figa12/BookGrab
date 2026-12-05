@@ -2,7 +2,7 @@
 
 > **Disclaimer:** BookGrab is a personal project I built for myself. Support is limited to MyAnonyMouse (MAM) with Transmission or Deluge.
 
-BookGrab is a simple, streamlined web app: search MyAnonyMouse for ebooks and audiobooks and send them to Transmission or Deluge with one click. Optionally, once a download finishes, BookGrab copies it into your library's import folder (e.g. Grimmory) while the original keeps seeding.
+BookGrab is a simple, streamlined web app: search MyAnonyMouse for ebooks and audiobooks and send them to Transmission or Deluge with one click. Optionally, once a download finishes, BookGrab copies it into your library (e.g. ebooks into Grimmory, audiobooks into Audiobookshelf) while the original keeps seeding.
 
 ![](public/bookgrab.png)
 
@@ -22,7 +22,7 @@ BookGrab does one thing well: search MAM, download with a single click.
 - **English only** by default (one tap to include every language); non-English results carry a language badge
 - Filter by ebook / audiobook and sort by seeders, newest, size, title or downloads, instantly, without refetching
 - One-click send to **Transmission or Deluge** with separate download paths for audiobooks and ebooks; the app remembers what you already grabbed and tells you when the client already has it
-- **Library import**: when a download finishes, BookGrab copies it from your seeding folder into a library import folder (e.g. Grimmory's bookdrop). The original stays put, so MAM seeding is never interrupted
+- **Library import**: when a download finishes, BookGrab copies it from your seeding folder into a library folder, per category (e.g. ebooks into Grimmory's bookdrop, audiobooks into an Audiobookshelf library). The original stays put, so MAM seeding is never interrupted
 - Shareable URLs: every search, filter, sort and page is in the address bar, so refresh, back/forward and deep links just work
 - Optional per-user MAM token with live session status; otherwise the server's session is used and kept alive automatically
 - Dark / light / system theme, installable PWA, mobile-first layout that scales to three columns on desktop
@@ -61,16 +61,16 @@ docker compose up -d
 
 Open http://localhost:3000. `GET /api/status` reports whether MAM and the download client are configured.
 
-### Deluge + library import (e.g. Unraid with binhex-delugevpn and Grimmory)
+### Deluge + library import (e.g. Unraid with binhex-delugevpn, Grimmory and Audiobookshelf)
 
 [`docker-compose.unraid.yml`](docker-compose.unraid.yml) is a complete example. The moving parts:
 
 1. **Deluge**: `DOWNLOAD_CLIENT=deluge`, `DELUGE_URL` (the Web UI, port 8112) and `DELUGE_PASSWORD` (the Web UI password). BookGrab downloads the `.torrent` from MAM itself and uploads it to Deluge, so Deluge's VPN never has to reach MAM's website. If the Web UI is connected to no daemon (e.g. after binhex restarts it on a VPN reconnect), BookGrab connects it to the first host in the Connection Manager (`DELUGE_HOST_ID` picks another).
 2. **Download folders**: `EBOOK_DESTINATION_PATH` / `AUDIOBOOK_DESTINATION_PATH` are paths *as Deluge sees them* (inside the delugevpn container), in your seeding folder.
-3. **Import folders**: `EBOOK_IMPORT_PATH` / `AUDIOBOOK_IMPORT_PATH` are paths *inside the BookGrab container* where finished downloads are copied. Mount your library's drop folder there.
+3. **Import folders**: `EBOOK_IMPORT_PATH` / `AUDIOBOOK_IMPORT_PATH` are paths *inside the BookGrab container* where finished downloads are copied, one per category. Mount each library's folder there: for ebooks, Grimmory's bookdrop folder; for audiobooks, one of the folders of an Audiobookshelf library. Audiobookshelf has no drop folder; it picks new items up from its library folders, through its folder watcher ("Watch for changes" in the library settings) or the next scan.
 4. **Seeing the downloads**: mount the seeding folder into BookGrab too (read-only is fine). If it is mounted at a different path than in the Deluge container, set `DOWNLOAD_PATH_MAP=/deluge/path=/bookgrab/path`.
 
-BookGrab checks the client every `IMPORT_POLL_INTERVAL_SECONDS` (default 60). A finished download is copied into a hidden `.bookgrab-<hash>.partial` folder inside the import folder and renamed into place only when complete, so the library never picks up half a book. Items already present are left alone, and each torrent is copied at most once. The queue lives in `/data/import-queue.json`, so restarts are safe. Settings → Server shows what is waiting, copied or failed; `GET /api/imports` lists every job, `POST /api/imports` checks now.
+BookGrab checks the client every `IMPORT_POLL_INTERVAL_SECONDS` (default 60). A finished download is copied into a hidden `.bookgrab-<hash>.partial` folder inside the import folder and renamed into place only when complete, so the library never picks up half a book (Audiobookshelf's folder watcher skips dot-folders). Items already present are left alone, and each torrent is copied at most once. The queue lives in `/data/import-queue.json`, so restarts are safe. Settings → Server shows what is waiting, copied or failed; `GET /api/imports` lists every job, `POST /api/imports` checks now.
 
 On Unraid, run the container as `user: "99:100"` (nobody:users) with `/data` bind-mounted from appdata. Then the copies have the same owner as your other files, and the library can move or delete them.
 
