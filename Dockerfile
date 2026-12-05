@@ -41,6 +41,9 @@ COPY --from=builder /app/.next/static ./.next/static
 # mam_id on every refresh, so this must survive container recreation - mount
 # a named volume here or the token resets to the MAM_TOKEN seed on restart.
 ENV MAM_TOKEN_FILE=/data/mam_token
+# Library import queue (downloads waiting to be copied into the import folder),
+# so a restart mid-download still copies the book when it finishes.
+ENV IMPORT_QUEUE_FILE=/data/import-queue.json
 RUN mkdir -p /data
 
 # Set proper permissions

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Fake MyAnonyMouse + Transmission backend for local development and CI.
+ * Fake MyAnonyMouse + Transmission + Deluge backend for local development and CI.
  *
  * Deterministic by design: the same request always gets the same answer, so
  * e2e tests can assert exact counts and orderings. No network access needed.
@@ -11,10 +11,19 @@
  * Endpoints (mirroring the real services):
  *   POST /tor/js/loadSearchJSONbasic.php   MAM search (cookie mam_id must match MOCK_MAM_TOKEN)
  *   GET  /json/dynamicSeedbox.php          MAM keepalive (rotates the cookie like the real thing)
+ *   GET  /tor/download.php/<dl>            MAM torrent download (a real, tiny bencoded .torrent)
  *   POST /transmission/rpc                 Transmission RPC with the 409 session-id handshake
+ *                                          (torrent-add, torrent-get)
+ *   POST /deluge/json                      Deluge Web UI JSON-RPC (password "deluge"): auth.login,
+ *                                          web.connected/get_hosts/connect, core.add_torrent_file,
+ *                                          core.get_torrent_status
  *   GET  /__mock/state                     Inspect added torrents / served gated requests
- *   POST /__mock/reset                     Forget added torrents
+ *   POST /__mock/reset                     Forget added torrents and Deluge sessions
  *   POST /__mock/release                   Release requests whose query starts with "gated"
+ *   POST /__mock/complete  { hash? }       Finish downloads: writes each torrent's file into its
+ *                                          download dir and reports it complete
+ *   POST /__mock/remove    { hash }        Drop a torrent, as if removed in the client
+ *   POST /__mock/deluge/restart            Expire Deluge sessions and disconnect the daemon
  *
  * Query behaviours (case-insensitive, after MAM-style sanitising):
  *   "project hail mary"  → the 20-row fixture (8 languages, both categories)
@@ -25,11 +34,14 @@
  *   "boom …"             → HTTP 500 from MAM
  *   anything else        → 7 generated rows seeded from the query
  *
- * Torrent behaviours: a torrent added twice reports torrent-duplicate; a
- * download link containing "fail" is refused ("unrecognized info").
+ * Torrent behaviours: a torrent added twice reports a duplicate; a download
+ * link containing "fail" is refused by the client (Transmission: "unrecognized
+ * info"; Deluge: "decoding filedump failed"); a link containing "expired" makes
+ * MAM serve an HTML page instead of a torrent.
  */
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -126,9 +138,48 @@ function datasetFor(query) {
 }
 
 // ---------------------------------------------------------------------------
+// Torrent files
+// ---------------------------------------------------------------------------
+const bstr = (value) => {
+  const buf = Buffer.from(value, "utf8");
+  return Buffer.concat([Buffer.from(`${buf.length}:`), buf]);
+};
+
+/** A minimal single-file .torrent for a MAM `dl` id. Info keys are sorted, as bencode requires. */
+function buildTorrent(dl) {
+  const name = `${dl}.epub`;
+  const info = Buffer.concat([
+    Buffer.from("d"),
+    bstr("length"), Buffer.from("i1024e"),
+    bstr("name"), bstr(name),
+    bstr("piece length"), Buffer.from("i16384e"),
+    bstr("pieces"), Buffer.from("20:"), createHash("sha1").update(dl).digest(),
+    Buffer.from("e"),
+  ]);
+  const file = Buffer.concat([
+    Buffer.from("d"), bstr("announce"), bstr("http://127.0.0.1/announce"), bstr("info"), info, Buffer.from("e"),
+  ]);
+  return { file, name, hash: createHash("sha1").update(info).digest("hex") };
+}
+
+/** Recover the info-hash from a torrent this mock built (info is always the last key). */
+function hashOfMockTorrent(file) {
+  const start = file.indexOf("4:info") + "4:info".length;
+  return createHash("sha1").update(file.subarray(start, file.length - 1)).digest("hex");
+}
+
+// ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
+/** Download links added, in order, across both clients (for assertions). */
 const added = new Set();
+/** hash → { client, hash, name, dir, complete, source } */
+const torrents = new Map();
+/** hash → download link, for torrents MAM has served. */
+const served = new Map();
+const delugeSessions = new Set();
+let delugeConnected = false;
+let delugeSessionCounter = 0;
 let gated = [];
 let servedGated = 0;
 let searchCalls = 0;
@@ -220,16 +271,141 @@ async function handleTransmission(req, res) {
   } catch {
     return json(res, 400, { result: "bad json" });
   }
+  if (body.method === "torrent-get") {
+    const ids = body.arguments?.ids ?? [];
+    const list = ids
+      .map((id) => torrents.get(String(id).toLowerCase()))
+      .filter((t) => t && t.client === "transmission")
+      .map((t) => ({
+        hashString: t.hash,
+        name: t.name,
+        downloadDir: t.dir,
+        percentDone: t.complete ? 1 : 0.5,
+        leftUntilDone: t.complete ? 0 : 512,
+      }));
+    return json(res, 200, { result: "success", arguments: { torrents: list } });
+  }
   if (body.method !== "torrent-add") return json(res, 200, { result: "method not recognized" });
   const filename = String(body.arguments?.filename ?? "");
   if (filename.includes("fail")) return json(res, 200, { result: "unrecognized info" });
-  const key = `${filename}|${body.arguments?.["download-dir"] ?? ""}`;
-  const info = { id: added.size + 1, name: filename.split("/").pop(), hashString: hash(filename).toString(16) };
+  const torrentHash = hash(filename).toString(16).padStart(8, "0");
+  const info = { id: added.size + 1, name: filename.split("/").pop(), hashString: torrentHash };
   if (added.has(filename)) return json(res, 200, { result: "success", arguments: { "torrent-duplicate": info } });
   added.add(filename);
-  void key;
+  torrents.set(torrentHash, {
+    client: "transmission",
+    hash: torrentHash,
+    name: info.name,
+    dir: String(body.arguments?.["download-dir"] ?? ""),
+    complete: false,
+    source: filename,
+  });
   json(res, 200, { result: "success", arguments: { "torrent-added": info } });
 }
+
+function handleTorrentDownload(req, res, url) {
+  const dl = decodeURIComponent(url.pathname.slice("/tor/download.php/".length));
+  if (!dl || dl.includes("expired")) {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    return res.end("<html>This download link has expired</html>");
+  }
+  const torrent = buildTorrent(dl);
+  served.set(torrent.hash, `http://${req.headers.host}${url.pathname}`);
+  res.writeHead(200, {
+    "Content-Type": "application/x-bittorrent",
+    "Content-Length": torrent.file.length,
+  });
+  res.end(torrent.file);
+}
+
+const DELUGE_PASSWORD = "deluge";
+const DELUGE_HOST = ["mock-daemon-0001", "127.0.0.1", 58846, "localclient"];
+
+async function handleDeluge(req, res) {
+  let body = {};
+  try {
+    body = JSON.parse(await readBody(req));
+  } catch {
+    return json(res, 400, { error: "bad json" });
+  }
+  const { method, params = [], id = null } = body;
+  const ok = (result, headers) => json(res, 200, { result, error: null, id }, headers);
+  const fail = (message, code) => json(res, 200, { result: null, error: { message, code }, id });
+
+  if (method === "auth.login") {
+    if (params[0] !== DELUGE_PASSWORD) return ok(false);
+    const session = `mock-deluge-${++delugeSessionCounter}`;
+    delugeSessions.add(session);
+    return ok(true, { "Set-Cookie": `_session_id=${session}; Path=/json` });
+  }
+
+  const cookie = String(req.headers.cookie ?? "").match(/(?:^|;\s*)_session_id=([^;]+)/)?.[1];
+  if (!cookie || !delugeSessions.has(cookie)) return fail("Not authenticated", 1);
+
+  switch (method) {
+    case "web.connected":
+      return ok(delugeConnected);
+    case "web.get_hosts":
+      return ok([DELUGE_HOST]);
+    case "web.connect":
+      if (params[0] !== DELUGE_HOST[0]) return fail("Unknown host", 3);
+      delugeConnected = true;
+      return ok(["core.add_torrent_file", "core.get_torrent_status"]);
+  }
+
+  // core.* methods only exist while the Web UI is connected to a daemon.
+  if (!delugeConnected || !String(method).startsWith("core.")) return fail("Unknown method", 2);
+
+  if (method === "core.add_torrent_file") {
+    const [filename, filedump, options = {}] = params;
+    const file = Buffer.from(String(filedump ?? ""), "base64");
+    const torrentHash = hashOfMockTorrent(file);
+    const source = served.get(torrentHash) ?? String(filename);
+    if (source.includes("fail")) {
+      return fail("AddTorrentError: Unable to add torrent, decoding filedump failed", 3);
+    }
+    if (torrents.has(torrentHash)) return fail(`AddTorrentError: Torrent already in session (${torrentHash}).`, 3);
+    added.add(source);
+    torrents.set(torrentHash, {
+      client: "deluge",
+      hash: torrentHash,
+      name: String(filename).replace(/\.torrent$/, ""),
+      dir: String(options.download_location ?? ""),
+      complete: false,
+      source,
+    });
+    return ok(torrentHash);
+  }
+
+  if (method === "core.get_torrent_status") {
+    const t = torrents.get(String(params[0]).toLowerCase());
+    if (!t || t.client !== "deluge") return ok({});
+    return ok({ name: t.name, save_path: t.dir, is_finished: t.complete, progress: t.complete ? 100 : 50 });
+  }
+
+  return fail("Unknown method", 2);
+}
+
+/** Finish downloads the way a real client would: the file appears in its download dir. */
+function completeTorrents(onlyHash) {
+  const completed = [];
+  for (const t of torrents.values()) {
+    if (t.complete || (onlyHash && t.hash !== onlyHash)) continue;
+    mkdirSync(t.dir, { recursive: true });
+    writeFileSync(join(t.dir, t.name), `mock book: ${t.name}\n`);
+    t.complete = true;
+    completed.push(t.hash);
+  }
+  return completed;
+}
+
+const readJson = async (req) => {
+  try {
+    return JSON.parse((await readBody(req)) || "{}");
+  } catch {
+    return {};
+  }
+};
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
@@ -237,11 +413,37 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/tor/js/loadSearchJSONbasic.php") return await handleSearch(req, res);
     if (url.pathname === "/json/dynamicSeedbox.php") return handleSeedbox(req, res);
     if (req.method === "POST" && url.pathname === "/transmission/rpc") return await handleTransmission(req, res);
+    if (req.method === "GET" && url.pathname.startsWith("/tor/download.php/")) return handleTorrentDownload(req, res, url);
+    if (req.method === "POST" && url.pathname === "/deluge/json") return await handleDeluge(req, res);
     if (url.pathname === "/__mock/state") {
-      return json(res, 200, { added: [...added], gatedPending: gated.length, servedGated, searchCalls });
+      return json(res, 200, {
+        added: [...added],
+        torrents: [...torrents.values()],
+        delugeConnected,
+        gatedPending: gated.length,
+        servedGated,
+        searchCalls,
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/__mock/complete") {
+      const { hash: onlyHash } = await readJson(req);
+      return json(res, 200, { completed: completeTorrents(onlyHash ? String(onlyHash).toLowerCase() : undefined) });
+    }
+    if (req.method === "POST" && url.pathname === "/__mock/remove") {
+      const { hash: target } = await readJson(req);
+      return json(res, 200, { removed: torrents.delete(String(target ?? "").toLowerCase()) });
+    }
+    if (req.method === "POST" && url.pathname === "/__mock/deluge/restart") {
+      delugeSessions.clear();
+      delugeConnected = false;
+      return json(res, 200, { ok: true });
     }
     if (req.method === "POST" && url.pathname === "/__mock/reset") {
       added.clear();
+      torrents.clear();
+      served.clear();
+      delugeSessions.clear();
+      delugeConnected = false;
       gated = [];
       servedGated = 0;
       searchCalls = 0;
@@ -261,7 +463,7 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[mock-backend] MAM + Transmission mock listening on http://${HOST}:${PORT} (token: ${TOKEN})`);
+  console.log(`[mock-backend] MAM + Transmission + Deluge mock listening on http://${HOST}:${PORT} (token: ${TOKEN})`);
 });
 
 for (const signal of ["SIGINT", "SIGTERM"]) {

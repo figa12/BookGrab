@@ -41,7 +41,14 @@ interface UrlState {
  * is shown: /?q=dune&sort=seeds&type=audiobook&lang=en&page=2. Deep links,
  * refresh and back/forward all just work, and an agent can drive the app by URL.
  */
-export default function HomeClient({ mamBaseUrl }: { mamBaseUrl: string }) {
+export default function HomeClient({
+  mamBaseUrl,
+  clientLabel,
+}: {
+  mamBaseUrl: string;
+  /** Name of the configured download client, e.g. "Deluge". */
+  clientLabel: string;
+}) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { mamToken, language: savedLanguage, setLanguage: saveLanguage, hydrated } = useSettings();
@@ -182,7 +189,7 @@ export default function HomeClient({ mamBaseUrl }: { mamBaseUrl: string }) {
       <main className="main" id="main">
         <div className="container">
           {state.status === "idle" ? (
-            <WelcomeState onExample={handleSearch} />
+            <WelcomeState onExample={handleSearch} clientLabel={clientLabel} />
           ) : (
             <>
               <SearchStatus
@@ -230,6 +237,7 @@ export default function HomeClient({ mamBaseUrl }: { mamBaseUrl: string }) {
                     onGrab={(book) => void grab(book)}
                     onRetry={resetGrab}
                     mamBaseUrl={mamBaseUrl}
+                    clientLabel={clientLabel}
                   />
                   {!isFetching && (
                     <Pagination page={page} pageCount={pageCount} onPageChange={handlePage} />

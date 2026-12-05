@@ -44,6 +44,7 @@ next-env.d.ts
 # playwright
 /playwright-report
 /test-results
+/.e2e-tmp
 
 # local artifacts (visual tour)
 /artifacts

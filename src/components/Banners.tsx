@@ -34,7 +34,13 @@ export function ErrorBanner({ title, message, hint, action, tone = "error" }: Er
 
 const EXAMPLES = ["Project Hail Mary", "Brandon Sanderson", "Discworld", "Ray Porter"];
 
-export function WelcomeState({ onExample }: { onExample: (query: string) => void }) {
+export function WelcomeState({
+  onExample,
+  clientLabel,
+}: {
+  onExample: (query: string) => void;
+  clientLabel: string;
+}) {
   return (
     <div className="empty" data-testid="welcome-state">
       <div className="empty__icon">
@@ -43,7 +49,7 @@ export function WelcomeState({ onExample }: { onExample: (query: string) => void
       <h2 className="empty__title">Discover your next read</h2>
       <p className="empty__text">
         Search MyAnonyMouse for ebooks and audiobooks by title, author, narrator or series,
-        then send them straight to Transmission.
+        then send them straight to {clientLabel}.
       </p>
       <div className="empty__examples">
         {EXAMPLES.map((example) => (

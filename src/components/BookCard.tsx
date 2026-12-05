@@ -11,6 +11,8 @@ interface BookCardProps {
   onGrab: (book: Book) => void;
   onRetry: (bookId: string) => void;
   mamBaseUrl: string;
+  /** Name of the configured download client, e.g. "Deluge". */
+  clientLabel: string;
 }
 
 const formatDate = (added: string | null): string | null => {
@@ -43,7 +45,7 @@ const LANGUAGE_NAMES: Record<string, string> = {
   POL: "Polish",
 };
 
-export default function BookCard({ book, grab, onGrab, onRetry, mamBaseUrl }: BookCardProps) {
+export default function BookCard({ book, grab, onGrab, onRetry, mamBaseUrl, clientLabel }: BookCardProps) {
   const [showDetails, setShowDetails] = useState(false);
   const addedLabel = formatDate(book.added);
   const isAudiobook = book.category === "audiobook";
@@ -62,7 +64,7 @@ export default function BookCard({ book, grab, onGrab, onRetry, mamBaseUrl }: Bo
     case "sending":
       buttonLabel = (
         <>
-          <span className="spinner" aria-hidden="true" /> Sending to Transmission…
+          <span className="spinner" aria-hidden="true" /> Sending to {clientLabel}…
         </>
       );
       disabled = true;
@@ -70,7 +72,7 @@ export default function BookCard({ book, grab, onGrab, onRetry, mamBaseUrl }: Bo
     case "added":
       buttonLabel = (
         <>
-          <CheckIcon /> Added to Transmission
+          <CheckIcon /> Added to {clientLabel}
         </>
       );
       disabled = true;
@@ -78,7 +80,7 @@ export default function BookCard({ book, grab, onGrab, onRetry, mamBaseUrl }: Bo
     case "duplicate":
       buttonLabel = (
         <>
-          <CheckIcon /> Already in Transmission
+          <CheckIcon /> Already in {clientLabel}
         </>
       );
       disabled = true;

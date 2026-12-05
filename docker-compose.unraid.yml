@@ -1,0 +1,49 @@
+# BookGrab on Unraid with binhex-delugevpn, Grimmory (ebooks) and Audiobookshelf (audiobooks).
+#
+# Flow: BookGrab sends the torrent to Deluge, which downloads into your seeding
+# folder. When it finishes, BookGrab copies it to the right library: ebooks into
+# Grimmory's import folder, audiobooks into an Audiobookshelf library folder.
+# The original stays put and keeps seeding, whatever the library does with its copy.
+#
+# Replace every <...> below. Paths on the left of ":" are Unraid host paths.
+#
+#   docker compose -f docker-compose.unraid.yml up -d
+services:
+  bookgrab:
+    image: ghcr.io/figa12/bookgrab:latest   # or `build: .` to build from this checkout
+    container_name: bookgrab
+    # Run as Unraid's nobody:users so copies land with the same owner as the
+    # rest of your shares and the library can move or delete them.
+    user: "99:100"
+    ports:
+      - "3000:3000"
+    environment:
+      - MAM_TOKEN=<your_mam_token>                # seed only; rotations persist in /data
+
+      - DOWNLOAD_CLIENT=deluge
+      - DELUGE_URL=http://<unraid-ip>:8112        # Deluge Web UI (binhex-delugevpn)
+      - DELUGE_PASSWORD=<deluge_web_ui_password>  # binhex default is "deluge"
+
+      # Where Deluge downloads, as paths INSIDE the delugevpn container. With the
+      # binhex template mapping <unraid-downloads> → /data, these are:
+      - EBOOK_DESTINATION_PATH=/data/books/ebooks
+      - AUDIOBOOK_DESTINATION_PATH=/data/books/audiobooks
+
+      # The same downloads folder is mounted into BookGrab at /downloads (below),
+      # so translate Deluge's /data/... into BookGrab's /downloads/...
+      - DOWNLOAD_PATH_MAP=/data=/downloads
+
+      # Where finished downloads get copied, as paths INSIDE this container
+      # (mounted below). Leave one out to not import that category. Copies are
+      # staged in a hidden ".bookgrab-<hash>.partial" folder next to the target
+      # and renamed into place when complete (Audiobookshelf's folder watcher
+      # skips dot-folders), so the library never sees a half-copied book.
+      - EBOOK_IMPORT_PATH=/import/ebooks
+      - AUDIOBOOK_IMPORT_PATH=/import/audiobooks
+      # - IMPORT_POLL_INTERVAL_SECONDS=60
+    volumes:
+      - /mnt/user/appdata/bookgrab:/data          # MAM session + import queue (must be writable by 99:100)
+      - <unraid-downloads>:/downloads:ro          # the folder delugevpn maps to /data (read-only is enough)
+      - <grimmory-import-folder>:/import/ebooks             # Grimmory's bookdrop folder
+      - <audiobookshelf-library-folder>:/import/audiobooks  # a folder of an Audiobookshelf library
+    restart: unless-stopped

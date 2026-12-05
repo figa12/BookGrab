@@ -15,7 +15,7 @@ export const STORAGE_KEYS = {
   mamToken: "mam_token",
   /** Last five search queries. */
   recentSearches: "recentSearches",
-  /** Book ids already sent to Transmission, with ISO timestamps. */
+  /** Book ids already sent to the download client, with ISO timestamps. */
   grabbed: "bookgrab.grabbed",
   /** "system" | "dark" | "light" */
   theme: "bookgrab.theme",
