@@ -51,7 +51,11 @@ export function isDelugeDuplicateError(error: DelugeRpcError | null | undefined)
   return /already (in session|being added)/i.test(error?.message ?? "");
 }
 
-/** Interpret a core.get_torrent_status result. Pure, so it is unit-testable. */
+/**
+ * Interpret a core.get_torrent_status result. Pure, so it is unit-testable.
+ * A torrent Deluge is still moving (state "Moving") is not complete yet: its
+ * files are in flight and save_path still names the old folder.
+ */
 export function interpretTorrentStatus(
   hash: string,
   status: Record<string, unknown> | null | undefined,
@@ -64,7 +68,7 @@ export function interpretTorrentStatus(
     hash: hash.toLowerCase(),
     name: status.name,
     savePath: status.save_path,
-    complete: status.is_finished === true || progress >= 100,
+    complete: (status.is_finished === true || progress >= 100) && status.state !== "Moving",
   };
 }
 
@@ -191,7 +195,10 @@ export function createDelugeClient(options: DelugeOptions): DownloadClient {
       const body = await call<string | null>("core.add_torrent_file", [
         `${identity.name}.torrent`,
         file.toString("base64"),
-        { download_location: downloadDir, add_paused: false },
+        // move_completed: false overrides Deluge's global "Move completed to"
+        // (often set up for Radarr/Sonarr): the book stays in downloadDir, where
+        // it seeds and where BookGrab copies it from.
+        { download_location: downloadDir, move_completed: false, add_paused: false },
       ]);
 
       if (isDelugeDuplicateError(body.error)) {
@@ -209,7 +216,7 @@ export function createDelugeClient(options: DelugeOptions): DownloadClient {
       await ensureConnected();
       const body = await call<Record<string, unknown>>("core.get_torrent_status", [
         hash,
-        ["name", "save_path", "is_finished", "progress"],
+        ["name", "save_path", "is_finished", "progress", "state"],
       ]);
       if (body.error) fail("report the torrent", body.error);
       return interpretTorrentStatus(hash, body.result);

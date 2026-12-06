@@ -371,6 +371,9 @@ async function handleDeluge(req, res) {
       hash: torrentHash,
       name: String(filename).replace(/\.torrent$/, ""),
       dir: String(options.download_location ?? ""),
+      // Like a Deluge with "Move completed to" switched on globally (the usual
+      // Radarr/Sonarr setup): finished torrents move unless the add said not to.
+      moveCompleted: options.move_completed !== false,
       complete: false,
       source,
     });
@@ -380,7 +383,13 @@ async function handleDeluge(req, res) {
   if (method === "core.get_torrent_status") {
     const t = torrents.get(String(params[0]).toLowerCase());
     if (!t || t.client !== "deluge") return ok({});
-    return ok({ name: t.name, save_path: t.dir, is_finished: t.complete, progress: t.complete ? 100 : 50 });
+    return ok({
+      name: t.name,
+      save_path: t.dir,
+      is_finished: t.complete,
+      progress: t.complete ? 100 : 50,
+      state: t.complete ? "Seeding" : "Downloading",
+    });
   }
 
   return fail("Unknown method", 2);
@@ -391,6 +400,7 @@ function completeTorrents(onlyHash) {
   const completed = [];
   for (const t of torrents.values()) {
     if (t.complete || (onlyHash && t.hash !== onlyHash)) continue;
+    if (t.moveCompleted) t.dir = join(dirname(t.dir), "completed");
     mkdirSync(t.dir, { recursive: true });
     writeFileSync(join(t.dir, t.name), `mock book: ${t.name}\n`);
     t.complete = true;

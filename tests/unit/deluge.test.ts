@@ -31,6 +31,10 @@ describe("deluge helpers", () => {
       complete: false,
     });
     expect(interpretTorrentStatus("a", { name: "x", save_path: "/d", is_finished: true })).toMatchObject({ complete: true });
+    // Deluge is moving the files ("Move completed to"): not ready to copy yet.
+    expect(
+      interpretTorrentStatus("a", { name: "x", save_path: "/d", is_finished: true, progress: 100, state: "Moving" }),
+    ).toMatchObject({ complete: false });
   });
 
   it("picks the configured or the first daemon", () => {

@@ -8,6 +8,8 @@ export interface MockTorrent {
   dir: string;
   complete: boolean;
   source: string;
+  /** Deluge only: false when the add opted out of "Move completed to". */
+  moveCompleted?: boolean;
 }
 
 export const mock = {

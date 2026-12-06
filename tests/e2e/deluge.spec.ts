@@ -75,7 +75,13 @@ test.describe("Deluge + library import", () => {
     const copied = join(E2E_DELUGE_DIRS.library, "ebooks", name);
     expect(after.jobs).toEqual([expect.objectContaining({ status: "copied", copiedTo: copied })]);
     expect(readFileSync(copied, "utf8")).toContain(name);
+    // The mock Deluge has "Move completed to" on, like a Radarr/Sonarr setup;
+    // BookGrab's torrents opt out, so the book still seeds from the ebooks folder.
     expect(existsSync(join(E2E_DELUGE_DIRS.downloads, "ebooks", name))).toBe(true);
+    expect((await mock.state(request)).torrents[0]).toMatchObject({
+      dir: join(E2E_DELUGE_DIRS.downloads, "ebooks"),
+      moveCompleted: false,
+    });
 
     // Settings show the client and the import queue.
     await page.getByRole("button", { name: "Settings" }).click();

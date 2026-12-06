@@ -154,6 +154,9 @@ and passes the configured client's label down.
   and the info-hash is known up front (`lib/bencode.ts`). It logs in again on
   "Not authenticated" and reconnects the Web UI to its daemon when
   `web.connected` is false. "Torrent already in session" → `duplicate`.
+  Adds pass `move_completed: false`, so a global "Move completed to" (the usual
+  Radarr/Sonarr setup) never moves a book out of its download folder; a
+  torrent in state `Moving` is never treated as complete.
 
 ### Library import (`state/import.ts`, driven by `lib/library-import.ts`)
 
