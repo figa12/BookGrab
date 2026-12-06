@@ -5,10 +5,10 @@ import { fileURLToPath } from "url";
  * Start tests/mock/mock-backend.mjs on its own port for a unit test file, so
  * client code runs against the same fake Deluge/Transmission as the e2e suite.
  */
-export async function startMockBackend(port: number) {
+export async function startMockBackend(port: number, env: Record<string, string> = {}) {
   const script = fileURLToPath(new URL("../mock/mock-backend.mjs", import.meta.url));
   const child: ChildProcess = spawn(process.execPath, [script], {
-    env: { ...process.env, MOCK_PORT: String(port) },
+    env: { ...process.env, ...env, MOCK_PORT: String(port) },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const origin = `http://127.0.0.1:${port}`;

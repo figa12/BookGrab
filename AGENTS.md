@@ -97,7 +97,7 @@ keys its recovery actions off `code` (e.g. `MAM_AUTH` → "Open settings").
 | `DOWNLOAD_CLIENT` | `transmission` (default) or `deluge`. |
 | `TRANSMISSION_URL` | Transmission RPC endpoint. |
 | `DELUGE_URL` / `DELUGE_PASSWORD` / `DELUGE_HOST_ID` | Deluge Web UI origin (we POST to `/json`), its password, optional daemon id. |
-| `AUDIOBOOK_DESTINATION_PATH` / `EBOOK_DESTINATION_PATH` | Download dirs by category, as the client sees them. |
+| `AUDIOBOOK_DESTINATION_PATH` / `EBOOK_DESTINATION_PATH` | Optional download dir override by category, as the client sees it. Unset: the client's defaults. |
 | `AUDIOBOOK_IMPORT_PATH` / `EBOOK_IMPORT_PATH` | Copy finished downloads here (BookGrab's view). Setting either enables library import. |
 | `DOWNLOAD_PATH_MAP` | `clientPrefix=localPrefix` to translate the client's save path into BookGrab's mount. |
 | `IMPORT_QUEUE_FILE` | Persisted import queue (Docker: `/data/import-queue.json`); in memory when unset. |
@@ -154,9 +154,13 @@ and passes the configured client's label down.
   and the info-hash is known up front (`lib/bencode.ts`). It logs in again on
   "Not authenticated" and reconnects the Web UI to its daemon when
   `web.connected` is false. "Torrent already in session" → `duplicate`.
-  Adds pass `move_completed: false`, so a global "Move completed to" (the usual
-  Radarr/Sonarr setup) never moves a book out of its download folder; a
-  torrent in state `Moving` is never treated as complete.
+  Without a download dir override, the add passes no folder options, so
+  Deluge's "Download to" / "Move completed to" apply (the usual Radarr/Sonarr
+  setup). With one, it passes `download_location` and `move_completed: false`.
+  Deluge reaches progress 100 before it sets `is_finished` and starts the move,
+  and `save_path` changes only after the move, so `complete` requires
+  `is_finished`, a state other than `Moving`/`Error`, and (when
+  `move_completed`) `save_path == move_completed_path`.
 
 ### Library import (`state/import.ts`, driven by `lib/library-import.ts`)
 
@@ -171,10 +175,14 @@ and passes the configured client's label down.
 - The poller (and `POST /api/imports`) asks the client for each waiting hash;
   when complete, `savePath/name` (via `DOWNLOAD_PATH_MAP`) is copied into a
   hidden `.bookgrab-<hash>.partial` folder inside the import folder, then renamed
-  into place. The original is never touched: it is what keeps seeding.
+  into place. Audiobooks are copied whole; for ebooks only files with an
+  `EBOOK_EXTENSIONS` extension, at any depth, flat (none → `failed`). The
+  original is never touched: it is what keeps seeding.
+- A copy that hits ENOENT (files moved away mid-copy) is `CHECK_FAILED`, so the
+  next run retries; other copy errors are `failed`.
 - Runs are single-flight (concurrent callers share one run); every queue change
   is a synchronous read → reduce → atomic write, so grabs during a run are never lost.
-- Torrent removed from the client, copy errors, unsafe names → `failed`.
+- Torrent removed from the client, copy errors, unsafe names, no ebook files → `failed`.
 - Observable: `GET /api/imports`, `/api/status.libraryImport`,
   `[data-testid=library-import-status][data-enabled|data-waiting|data-copied|data-failed]`.
 
@@ -237,8 +245,13 @@ responses. Behaviour is keyed on the query so tests are deterministic:
 Torrents: adding the same link twice → duplicate; a link containing `fail` is
 refused by the client (Transmission `unrecognized info`, Deluge `decoding
 filedump failed`); `expired` → MAM serves HTML instead of a torrent.
-`POST /__mock/complete` finishes downloads by writing each torrent's file into
-its download dir; `POST /__mock/remove {hash}` drops one;
+`POST /__mock/complete {hash?, stage?}` finishes downloads by writing each
+torrent's files into its download dir; the mock Deluge defaults to "Download to"
+`<root>/incomplete` and "Move completed to" `<root>/completed` (root:
+`MOCK_DELUGE_ROOT`, default `.e2e-tmp/deluge/downloads`), and `stage`
+(`downloaded` | `moving`) stops a Deluge torrent before it is finished or moved.
+A link containing `folder` is a folder torrent (epub, pdf, cover.jpg, nfo,
+extras/notes.txt); `POST /__mock/remove {hash}` drops one;
 `POST /__mock/deluge/restart` expires sessions and disconnects the daemon. Tokens: `mock-token` (any `-rN` rotation) is valid,
 `wrong-type` → "Incorrect session type", anything else → 403.
 `GET /__mock/state`, `POST /__mock/reset`. Because this state is shared,

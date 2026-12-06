@@ -20,8 +20,10 @@
  *   GET  /__mock/state                     Inspect added torrents / served gated requests
  *   POST /__mock/reset                     Forget added torrents and Deluge sessions
  *   POST /__mock/release                   Release requests whose query starts with "gated"
- *   POST /__mock/complete  { hash? }       Finish downloads: writes each torrent's file into its
- *                                          download dir and reports it complete
+ *   POST /__mock/complete  { hash?, stage? } Finish downloads: writes each torrent's files into its
+ *                                          download dir, moves Deluge torrents into "Move completed
+ *                                          to" and reports them complete. stage "downloaded" | "moving"
+ *                                          stops a Deluge torrent part-way
  *   POST /__mock/remove    { hash }        Drop a torrent, as if removed in the client
  *   POST /__mock/deluge/restart            Expire Deluge sessions and disconnect the daemon
  *
@@ -41,15 +43,26 @@
  */
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { E2E_DELUGE_DIRS } from "./env.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.MOCK_PORT ?? 4010);
 const HOST = process.env.MOCK_HOST ?? "127.0.0.1";
 const TOKEN = process.env.MOCK_MAM_TOKEN ?? "mock-token";
 const PER_PAGE = 20;
+/**
+ * The mock Deluge's own folders, like a Deluge shared with Radarr/Sonarr:
+ * "Download to" <root>/incomplete, "Move completed to" <root>/completed.
+ */
+const DELUGE_ROOT = process.env.MOCK_DELUGE_ROOT ?? E2E_DELUGE_DIRS.downloads;
+const DELUGE_DEFAULTS = {
+  downloadLocation: join(DELUGE_ROOT, "incomplete"),
+  moveCompleted: true,
+  moveCompletedPath: join(DELUGE_ROOT, "completed"),
+};
 
 const fixture = (name) => JSON.parse(readFileSync(join(here, "fixtures", name), "utf8"));
 const PHM = fixture("mam-search-project-hail-mary.json");
@@ -145,12 +158,36 @@ const bstr = (value) => {
   return Buffer.concat([Buffer.from(`${buf.length}:`), buf]);
 };
 
-/** A minimal single-file .torrent for a MAM `dl` id. Info keys are sorted, as bencode requires. */
+/**
+ * Files inside a folder torrent: a `dl` containing "folder" is a folder with
+ * the book in two formats plus the extras real releases carry. Others are a
+ * single `<dl>.epub`, so this returns null.
+ */
+const folderFiles = (dl) =>
+  dl.includes("folder") ? [`${dl}.epub`, `${dl}.pdf`, "cover.jpg", `${dl}.nfo`, "extras/notes.txt"] : null;
+
+/** A minimal .torrent for a MAM `dl` id. Info keys are sorted, as bencode requires. */
 function buildTorrent(dl) {
-  const name = `${dl}.epub`;
+  const files = folderFiles(dl);
+  const name = files ? dl : `${dl}.epub`;
+  const fileList = files
+    ? Buffer.concat([
+        bstr("files"),
+        Buffer.from("l"),
+        ...files.map((path) =>
+          Buffer.concat([
+            Buffer.from("d"),
+            bstr("length"), Buffer.from("i1024e"),
+            bstr("path"), Buffer.from("l"), ...path.split("/").map(bstr), Buffer.from("e"),
+            Buffer.from("e"),
+          ]),
+        ),
+        Buffer.from("e"),
+      ])
+    : Buffer.concat([bstr("length"), Buffer.from("i1024e")]);
   const info = Buffer.concat([
     Buffer.from("d"),
-    bstr("length"), Buffer.from("i1024e"),
+    fileList,
     bstr("name"), bstr(name),
     bstr("piece length"), Buffer.from("i16384e"),
     bstr("pieces"), Buffer.from("20:"), createHash("sha1").update(dl).digest(),
@@ -173,7 +210,11 @@ function hashOfMockTorrent(file) {
 // ---------------------------------------------------------------------------
 /** Download links added, in order, across both clients (for assertions). */
 const added = new Set();
-/** hash → { client, hash, name, dir, complete, source } */
+/**
+ * hash → { client, hash, name, files, dir, complete, source } plus, for
+ * Deluge, { phase, moveCompleted, moveCompletedPath }. `phase` walks
+ * downloading → downloaded (100 %, not yet "finished") → moving → done.
+ */
 const torrents = new Map();
 /** hash → download link, for torrents MAM has served. */
 const served = new Map();
@@ -296,6 +337,7 @@ async function handleTransmission(req, res) {
     client: "transmission",
     hash: torrentHash,
     name: info.name,
+    files: null,
     dir: String(body.arguments?.["download-dir"] ?? ""),
     complete: false,
     source: filename,
@@ -361,6 +403,7 @@ async function handleDeluge(req, res) {
     const file = Buffer.from(String(filedump ?? ""), "base64");
     const torrentHash = hashOfMockTorrent(file);
     const source = served.get(torrentHash) ?? String(filename);
+    const name = String(filename).replace(/\.torrent$/, "");
     if (source.includes("fail")) {
       return fail("AddTorrentError: Unable to add torrent, decoding filedump failed", 3);
     }
@@ -369,11 +412,13 @@ async function handleDeluge(req, res) {
     torrents.set(torrentHash, {
       client: "deluge",
       hash: torrentHash,
-      name: String(filename).replace(/\.torrent$/, ""),
-      dir: String(options.download_location ?? ""),
-      // Like a Deluge with "Move completed to" switched on globally (the usual
-      // Radarr/Sonarr setup): finished torrents move unless the add said not to.
-      moveCompleted: options.move_completed !== false,
+      name,
+      files: folderFiles(name),
+      // Options the add leaves out fall back to Deluge's defaults, as in Deluge.
+      dir: String(options.download_location ?? DELUGE_DEFAULTS.downloadLocation),
+      moveCompleted: typeof options.move_completed === "boolean" ? options.move_completed : DELUGE_DEFAULTS.moveCompleted,
+      moveCompletedPath: String(options.move_completed_path ?? DELUGE_DEFAULTS.moveCompletedPath),
+      phase: "downloading",
       complete: false,
       source,
     });
@@ -383,26 +428,65 @@ async function handleDeluge(req, res) {
   if (method === "core.get_torrent_status") {
     const t = torrents.get(String(params[0]).toLowerCase());
     if (!t || t.client !== "deluge") return ok({});
+    // Mirrors Deluge 2: progress hits 100 before the finished alert sets
+    // is_finished and starts the move; save_path changes only once moved.
     return ok({
       name: t.name,
       save_path: t.dir,
-      is_finished: t.complete,
-      progress: t.complete ? 100 : 50,
-      state: t.complete ? "Seeding" : "Downloading",
+      progress: t.phase === "downloading" ? 50 : 100,
+      is_finished: t.phase === "moving" || t.phase === "done",
+      state: { downloading: "Downloading", downloaded: "Seeding", moving: "Moving", done: "Seeding" }[t.phase],
+      move_completed: t.moveCompleted,
+      move_completed_path: t.moveCompletedPath,
     });
   }
 
   return fail("Unknown method", 2);
 }
 
-/** Finish downloads the way a real client would: the file appears in its download dir. */
-function completeTorrents(onlyHash) {
+/** Write a torrent's payload into its download dir, as the client would. */
+function writePayload(t) {
+  if (!t.files) {
+    mkdirSync(t.dir, { recursive: true });
+    writeFileSync(join(t.dir, t.name), `mock book: ${t.name}\n`);
+    return;
+  }
+  for (const path of t.files) {
+    const file = join(t.dir, t.name, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `mock file: ${path}\n`);
+  }
+}
+
+/**
+ * Finish downloads the way a real client would. `stage` stops a Deluge torrent
+ * part-way: "downloaded" (all bytes, not yet finished), "moving" (finished,
+ * files still in the old folder). Without it, torrents run to the end, moving
+ * into "Move completed to" when that is on.
+ */
+function completeTorrents(onlyHash, stage) {
   const completed = [];
   for (const t of torrents.values()) {
     if (t.complete || (onlyHash && t.hash !== onlyHash)) continue;
-    if (t.moveCompleted) t.dir = join(dirname(t.dir), "completed");
-    mkdirSync(t.dir, { recursive: true });
-    writeFileSync(join(t.dir, t.name), `mock book: ${t.name}\n`);
+    if (t.client === "transmission") {
+      writePayload(t);
+      t.complete = true;
+      completed.push(t.hash);
+      continue;
+    }
+    if (t.phase === "downloading") {
+      writePayload(t);
+      t.phase = "downloaded";
+    }
+    if (stage === "downloaded") continue;
+    if (t.moveCompleted && t.dir !== t.moveCompletedPath) {
+      t.phase = "moving";
+      if (stage === "moving") continue;
+      mkdirSync(t.moveCompletedPath, { recursive: true });
+      renameSync(join(t.dir, t.name), join(t.moveCompletedPath, t.name));
+      t.dir = t.moveCompletedPath;
+    }
+    t.phase = "done";
     t.complete = true;
     completed.push(t.hash);
   }
@@ -436,8 +520,10 @@ const server = createServer(async (req, res) => {
       });
     }
     if (req.method === "POST" && url.pathname === "/__mock/complete") {
-      const { hash: onlyHash } = await readJson(req);
-      return json(res, 200, { completed: completeTorrents(onlyHash ? String(onlyHash).toLowerCase() : undefined) });
+      const { hash: onlyHash, stage } = await readJson(req);
+      return json(res, 200, {
+        completed: completeTorrents(onlyHash ? String(onlyHash).toLowerCase() : undefined, stage),
+      });
     }
     if (req.method === "POST" && url.pathname === "/__mock/remove") {
       const { hash: target } = await readJson(req);

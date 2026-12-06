@@ -1,9 +1,12 @@
 # BookGrab on Unraid with binhex-delugevpn, Grimmory (ebooks) and Audiobookshelf (audiobooks).
 #
-# Flow: BookGrab sends the torrent to Deluge, which downloads into your seeding
-# folder. When it finishes, BookGrab copies it to the right library: ebooks into
-# Grimmory's import folder, audiobooks into an Audiobookshelf library folder.
-# The original stays put and keeps seeding, whatever the library does with its copy.
+# Flow: BookGrab sends the torrent to Deluge, which handles it like any other
+# torrent: "Download to" /data/incomplete, then "Move completed to"
+# /data/completed, where it seeds next to your Radarr/Sonarr downloads. Once it
+# is in the completed folder, BookGrab copies it to the right library: the book
+# files (.epub, .pdf, …) into Grimmory's bookdrop, audiobooks (whole folder)
+# into an Audiobookshelf library folder. The original stays put and keeps
+# seeding, whatever the library does with its copy.
 #
 # Replace every <...> below. Paths on the left of ":" are Unraid host paths.
 #
@@ -24,13 +27,14 @@ services:
       - DELUGE_URL=http://<unraid-ip>:8112        # Deluge Web UI (binhex-delugevpn)
       - DELUGE_PASSWORD=<deluge_web_ui_password>  # binhex default is "deluge"
 
-      # Where Deluge downloads, as paths INSIDE the delugevpn container. With the
-      # binhex template mapping <unraid-downloads> → /data, these are:
-      - EBOOK_DESTINATION_PATH=/data/books/ebooks
-      - AUDIOBOOK_DESTINATION_PATH=/data/books/audiobooks
+      # Optional: pin books to their own download folders (paths INSIDE the
+      # delugevpn container) instead of Deluge's defaults. Pinned torrents skip
+      # "Move completed to". Leave unset to use Deluge's own folders.
+      # - EBOOK_DESTINATION_PATH=/data/books/ebooks
+      # - AUDIOBOOK_DESTINATION_PATH=/data/books/audiobooks
 
-      # The same downloads folder is mounted into BookGrab at /downloads (below),
-      # so translate Deluge's /data/... into BookGrab's /downloads/...
+      # The share delugevpn maps to /data is mounted into BookGrab at /downloads
+      # (below), so translate Deluge's /data/completed/... into /downloads/completed/...
       - DOWNLOAD_PATH_MAP=/data=/downloads
 
       # Where finished downloads get copied, as paths INSIDE this container

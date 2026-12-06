@@ -31,16 +31,14 @@ export function getDownloadClientKind(): DownloadClientKind {
   return kind;
 }
 
-/** Env each client needs before it can be used. */
+/** Env each client needs before it can be used. Download folders are optional overrides. */
 const REQUIRED_ENV: Record<DownloadClientKind, string[]> = {
   transmission: ["TRANSMISSION_URL"],
   deluge: ["DELUGE_URL", "DELUGE_PASSWORD"],
 };
 
 const missingEnv = (kind: DownloadClientKind): string[] =>
-  [...REQUIRED_ENV[kind], "AUDIOBOOK_DESTINATION_PATH", "EBOOK_DESTINATION_PATH"].filter(
-    (key) => !getOptionalEnvVariable(key),
-  );
+  REQUIRED_ENV[kind].filter((key) => !getOptionalEnvVariable(key));
 
 /** For /api/status. Never throws and never includes secrets. */
 export function getDownloadClientSummary(): DownloadClientSummary {
@@ -105,16 +103,15 @@ export function isAllowedTorrentUrl(torrentUrl: string, mamBaseUrl: string): boo
   }
 }
 
-/** Download directory for a category, as the download client sees it. */
-export function getDestinationPath(category: BookCategory): string {
-  const key = category === "audiobook" ? "AUDIOBOOK_DESTINATION_PATH" : "EBOOK_DESTINATION_PATH";
-  const value = getOptionalEnvVariable(key);
-  if (!value) {
-    throw new AppError("DOWNLOAD_CLIENT_NOT_CONFIGURED", `No download folder for ${category}s.`, {
-      hint: `Set ${key}.`,
-    });
-  }
-  return value;
+/**
+ * Optional download directory override for a category, as the download client
+ * sees it. Unset means the client's own default folder (and, for Deluge, its
+ * "Move completed to" setting).
+ */
+export function getDestinationPath(category: BookCategory): string | undefined {
+  return getOptionalEnvVariable(
+    category === "audiobook" ? "AUDIOBOOK_DESTINATION_PATH" : "EBOOK_DESTINATION_PATH",
+  );
 }
 
 /** Validate a MAM link and hand it to the configured client. */

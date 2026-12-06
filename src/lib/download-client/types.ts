@@ -15,14 +15,20 @@ export interface TorrentProgress {
   name: string;
   /** Directory the client stores the torrent in, as the client sees it. */
   savePath: string;
-  /** All wanted data is on disk (the torrent may still be seeding). */
+  /**
+   * All wanted data is on disk in `savePath` and the client is done with it:
+   * finished, and not about to move it (it may still be seeding).
+   */
   complete: boolean;
 }
 
 export interface DownloadClient {
   readonly kind: DownloadClientKind;
-  /** Add a torrent by URL, downloading into `downloadDir` (a path on the client's side). */
-  addTorrent(torrentUrl: string, downloadDir: string): Promise<AddTorrentResult>;
+  /**
+   * Add a torrent by URL. With `downloadDir` (a path on the client's side) it
+   * downloads and stays there; without, the client's own defaults apply.
+   */
+  addTorrent(torrentUrl: string, downloadDir?: string): Promise<AddTorrentResult>;
   /** Look a torrent up by info-hash. Resolves null when the client does not have it. */
   getTorrent(hash: string): Promise<TorrentProgress | null>;
 }

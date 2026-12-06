@@ -22,7 +22,8 @@ export const mockAppEnv = {
 
 /**
  * Scratch folders for the Deluge + library import e2e project: the mock Deluge
- * "downloads" into DOWNLOADS and BookGrab copies finished books into LIBRARY,
+ * downloads into DOWNLOADS/incomplete, moves finished torrents to
+ * DOWNLOADS/completed, and BookGrab copies finished books into LIBRARY,
  * standing in for a seeding folder and the Grimmory (ebooks) and
  * Audiobookshelf (audiobooks) library folders.
  */
@@ -38,8 +39,11 @@ export const mockDelugeAppEnv = {
   DOWNLOAD_CLIENT: "deluge",
   DELUGE_URL: `${MOCK_ORIGIN}/deluge`,
   DELUGE_PASSWORD: "deluge",
-  EBOOK_DESTINATION_PATH: join(E2E_DELUGE_DIRS.downloads, "ebooks"),
-  AUDIOBOOK_DESTINATION_PATH: join(E2E_DELUGE_DIRS.downloads, "audiobooks"),
+  // No download folder override: the mock Deluge's own defaults apply ("Download
+  // to" downloads/incomplete, "Move completed to" downloads/completed), as in a
+  // Deluge shared with Radarr/Sonarr. Empty means unset.
+  EBOOK_DESTINATION_PATH: "",
+  AUDIOBOOK_DESTINATION_PATH: "",
   EBOOK_IMPORT_PATH: join(E2E_DELUGE_DIRS.library, "ebooks"),
   AUDIOBOOK_IMPORT_PATH: join(E2E_DELUGE_DIRS.library, "audiobooks"),
   IMPORT_QUEUE_FILE: E2E_DELUGE_DIRS.queueFile,

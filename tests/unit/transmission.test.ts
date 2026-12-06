@@ -1,6 +1,16 @@
-import { describe, expect, it } from "vitest";
-import { interpretTorrentAdd, interpretTorrentGet } from "@/lib/download-client/transmission";
-import { isAllowedTorrentUrl, parseDownloadClientKind } from "@/lib/download-client";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { startMockBackend } from "./mock-server";
+import {
+  createTransmissionClient,
+  interpretTorrentAdd,
+  interpretTorrentGet,
+} from "@/lib/download-client/transmission";
+import {
+  getDestinationPath,
+  getDownloadClientSummary,
+  isAllowedTorrentUrl,
+  parseDownloadClientKind,
+} from "@/lib/download-client";
 import { AppError } from "@/lib/api-error";
 
 describe("interpretTorrentAdd", () => {
@@ -62,5 +72,51 @@ describe("parseDownloadClientKind", () => {
     expect(parseDownloadClientKind("")).toBe("transmission");
     expect(parseDownloadClientKind(" Deluge ")).toBe("deluge");
     expect(parseDownloadClientKind("qbittorrent")).toBeNull();
+  });
+});
+
+describe("download folder override", () => {
+  const env = { ...process.env };
+  afterEach(() => {
+    process.env = { ...env };
+  });
+
+  it("is optional per category", () => {
+    process.env.EBOOK_DESTINATION_PATH = "/data/books/ebooks";
+    delete process.env.AUDIOBOOK_DESTINATION_PATH;
+    expect(getDestinationPath("ebook")).toBe("/data/books/ebooks");
+    expect(getDestinationPath("audiobook")).toBeUndefined();
+  });
+
+  it("does not make the client count as unconfigured", () => {
+    process.env.DOWNLOAD_CLIENT = "deluge";
+    process.env.DELUGE_URL = "http://deluge:8112";
+    process.env.DELUGE_PASSWORD = "secret";
+    delete process.env.EBOOK_DESTINATION_PATH;
+    delete process.env.AUDIOBOOK_DESTINATION_PATH;
+    expect(getDownloadClientSummary()).toMatchObject({ kind: "deluge", configured: true });
+  });
+});
+
+describe("Transmission client against the mock", () => {
+  let mock: Awaited<ReturnType<typeof startMockBackend>>;
+  beforeAll(async () => {
+    mock = await startMockBackend(4112);
+  });
+  afterAll(async () => {
+    await mock.stop();
+  });
+  beforeEach(async () => {
+    await mock.post("/__mock/reset");
+  });
+
+  const link = (dl: string) => `${mock.origin}/tor/download.php/${dl}`;
+
+  it("sends download-dir only when there is an override", async () => {
+    const client = createTransmissionClient(`${mock.origin}/transmission/rpc`);
+    await client.addTorrent(link("PINNED"), "/data/books/ebooks");
+    await client.addTorrent(link("DEFAULT"));
+    const { torrents } = await mock.state();
+    expect(torrents.map((t: { dir: string }) => t.dir)).toEqual(["/data/books/ebooks", ""]);
   });
 });

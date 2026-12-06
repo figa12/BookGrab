@@ -98,7 +98,11 @@ export function createTransmissionClient(rpcUrl: string): DownloadClient {
     async addTorrent(torrentUrl, downloadDir) {
       const body = await rpc({
         method: "torrent-add",
-        arguments: { filename: torrentUrl, "download-dir": downloadDir, paused: false },
+        arguments: {
+          filename: torrentUrl,
+          paused: false,
+          ...(downloadDir ? { "download-dir": downloadDir } : {}),
+        },
       });
       return interpretTorrentAdd(body);
     },

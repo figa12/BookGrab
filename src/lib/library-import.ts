@@ -1,5 +1,5 @@
-import { cp, mkdir, rename, rm, stat } from "fs/promises";
-import { basename, join, posix } from "path";
+import { cp, lstat, mkdir, readdir, rename, rm, stat } from "fs/promises";
+import { basename, extname, join, posix } from "path";
 import type { BookCategory, LibraryImportSummary } from "@/types";
 import { countImports, type ImportJob } from "@/state/import";
 import { getDownloadClient, getDownloadClientKind, type DownloadClient } from "./download-client";
@@ -7,12 +7,18 @@ import { dispatchImport, loadImportJobs } from "./import-store";
 
 /**
  * Library import: once a grabbed torrent has finished downloading into the
- * seeding folder, copy it into the library's import folder (e.g. Grimmory's
- * bookdrop). The original stays where it is, so the torrent keeps seeding even
- * if the library moves or deletes its copy.
+ * seeding folder, copy it into the library folder for its category (e.g.
+ * ebooks into Grimmory's bookdrop, audiobooks into an Audiobookshelf library).
+ * The original stays where it is, so the torrent keeps seeding even if the
+ * library moves or deletes its copy.
+ *
+ * Audiobooks are copied whole (file or folder). For ebooks only the book files
+ * are copied, flat into the import folder: covers, .nfo files and subfolders
+ * stay behind.
  *
  * Paths:
- *   EBOOK_DESTINATION_PATH / AUDIOBOOK_DESTINATION_PATH  where the client downloads (client's view)
+ *   EBOOK_DESTINATION_PATH / AUDIOBOOK_DESTINATION_PATH  optional download folder override (client's view);
+ *                                                        unset → the client's default, e.g. Deluge's completed folder
  *   EBOOK_IMPORT_PATH / AUDIOBOOK_IMPORT_PATH            where finished downloads are copied (BookGrab's view)
  *   DOWNLOAD_PATH_MAP="/data=/downloads"                 optional: client path prefix → BookGrab path prefix
  */
@@ -114,37 +120,73 @@ const exists = async (p: string) => {
   }
 };
 
+/** Ebook formats copied out of an ebook torrent; everything else stays behind. */
+export const EBOOK_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".epub", ".kepub", ".pdf", ".mobi", ".azw", ".azw3", ".fb2", ".djvu", ".cbz", ".cbr", ".cb7",
+]);
+
 /**
- * Copy a file or folder into `targetDir` without ever exposing a partial copy:
- * it is written into a hidden staging folder inside `targetDir` (same
- * filesystem) and renamed into place when complete. An item that is already
- * there is left alone.
+ * The files of an ebook download that belong in the library. A single-file
+ * torrent is the book itself. In a folder, every ebook file at any depth is
+ * picked (sorted, for a stable order); symlinks are never followed.
+ */
+export async function findEbookFiles(source: string): Promise<string[]> {
+  if (!(await lstat(source)).isDirectory()) return [source];
+  const found: string[] = [];
+  const walk = async (dir: string) => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile() && EBOOK_EXTENSIONS.has(extname(entry.name).toLowerCase())) found.push(path);
+    }
+  };
+  await walk(source);
+  return found.sort();
+}
+
+/**
+ * Copy files or folders into `targetDir` without ever exposing a partial copy:
+ * everything is written into a hidden staging folder inside `targetDir` (same
+ * filesystem), then each item is renamed into place. Items already there (or a
+ * second source with the same name) are left alone.
  */
 export async function copyIntoLibrary(
-  source: string,
+  sources: readonly string[],
   targetDir: string,
   hash: string,
-): Promise<{ path: string; alreadyPresent: boolean }> {
-  const name = basename(source);
-  const target = join(targetDir, name);
+): Promise<{ paths: string[]; alreadyPresent: boolean }> {
   await mkdir(targetDir, { recursive: true });
-  if (await exists(target)) return { path: target, alreadyPresent: true };
+  const pending = new Map<string, string>(); // name → source
+  const paths: string[] = [];
+  for (const source of sources) {
+    const name = basename(source);
+    const target = join(targetDir, name);
+    if (pending.has(name) || paths.includes(target)) continue;
+    if (await exists(target)) paths.push(target);
+    else pending.set(name, source);
+  }
+  if (pending.size === 0) return { paths, alreadyPresent: true };
 
   const staging = join(targetDir, `.bookgrab-${hash}.partial`);
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging);
   try {
-    await cp(source, join(staging, name), {
-      recursive: true,
-      errorOnExist: true,
-      force: false,
-      preserveTimestamps: true,
-    });
-    await rename(join(staging, name), target);
+    for (const [name, source] of pending) {
+      await cp(source, join(staging, name), {
+        recursive: true,
+        errorOnExist: true,
+        force: false,
+        preserveTimestamps: true,
+      });
+    }
+    for (const name of pending.keys()) {
+      await rename(join(staging, name), join(targetDir, name));
+      paths.push(join(targetDir, name));
+    }
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
-  return { path: target, alreadyPresent: false };
+  return { paths, alreadyPresent: false };
 }
 
 export interface ImportRunResult {
@@ -219,16 +261,38 @@ async function processJob(
     return "waiting";
   }
 
+  let sources: string[];
   try {
-    const result = await copyIntoLibrary(source, target, job.hash);
-    dispatchImport({ type: "COPIED", hash: job.hash, copiedTo: result.path, at: at() });
-    console.log(
-      `Library import: ${result.alreadyPresent ? "already present" : "copied"} ${result.path}`,
-    );
+    sources = job.category === "ebook" ? await findEbookFiles(source) : [source];
+  } catch (error) {
+    dispatchImport({ type: "CHECK_FAILED", hash: job.hash, error: errorMessage(error) });
+    return "waiting";
+  }
+  if (sources.length === 0) {
+    dispatchImport({
+      type: "FAILED",
+      hash: job.hash,
+      error: `No ebook files (${[...EBOOK_EXTENSIONS].join(", ")}) in ${source}.`,
+      at: at(),
+    });
+    return "failed";
+  }
+
+  try {
+    const result = await copyIntoLibrary(sources, target, job.hash);
+    const copiedTo = result.paths.join(", ");
+    dispatchImport({ type: "COPIED", hash: job.hash, copiedTo, at: at() });
+    console.log(`Library import: ${result.alreadyPresent ? "already present" : "copied"} ${copiedTo}`);
     return "copied";
   } catch (error) {
-    // Copy errors (permissions, disk full) would repeat on every poll; stop and
-    // report. Grabbing the book again retries.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      // The files vanished mid-copy, e.g. the client moved them after all. The
+      // staging folder is already gone; check again next run.
+      dispatchImport({ type: "CHECK_FAILED", hash: job.hash, error: `Copy interrupted: ${errorMessage(error)}` });
+      return "waiting";
+    }
+    // Other copy errors (permissions, disk full) would repeat on every poll;
+    // stop and report. Grabbing the book again retries.
     dispatchImport({ type: "FAILED", hash: job.hash, error: `Copy failed: ${errorMessage(error)}`, at: at() });
     console.error(`Library import: copying ${source} failed:`, error);
     return "failed";

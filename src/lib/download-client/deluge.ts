@@ -40,6 +40,8 @@ export interface DelugeRpcResponse<T = unknown> {
 const MAX_TORRENT_BYTES = 10 * 1024 * 1024;
 const AUTH_ERROR_CODE = 1;
 
+const samePath = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+
 /** True when Deluge rejected a call because the Web UI session is missing or expired. */
 export function isDelugeAuthError(error: DelugeRpcError | null | undefined): boolean {
   if (!error) return false;
@@ -53,8 +55,12 @@ export function isDelugeDuplicateError(error: DelugeRpcError | null | undefined)
 
 /**
  * Interpret a core.get_torrent_status result. Pure, so it is unit-testable.
- * A torrent Deluge is still moving (state "Moving") is not complete yet: its
- * files are in flight and save_path still names the old folder.
+ *
+ * Deluge 2 reaches progress 100 before its "finished" handler sets is_finished
+ * and starts the "Move completed to" move; save_path only changes once the
+ * move is done. So a torrent is complete only when it is finished, not
+ * "Moving", and (when set to move) already in move_completed_path. Copying any
+ * earlier could read files Deluge is about to move away.
  */
 export function interpretTorrentStatus(
   hash: string,
@@ -63,12 +69,15 @@ export function interpretTorrentStatus(
   if (!status || typeof status.name !== "string" || typeof status.save_path !== "string") {
     return null;
   }
-  const progress = typeof status.progress === "number" ? status.progress : 0;
+  const settled =
+    status.move_completed !== true ||
+    typeof status.move_completed_path !== "string" ||
+    samePath(status.save_path, status.move_completed_path);
   return {
     hash: hash.toLowerCase(),
     name: status.name,
     savePath: status.save_path,
-    complete: (status.is_finished === true || progress >= 100) && status.state !== "Moving",
+    complete: status.is_finished === true && status.state !== "Moving" && status.state !== "Error" && settled,
   };
 }
 
@@ -195,10 +204,12 @@ export function createDelugeClient(options: DelugeOptions): DownloadClient {
       const body = await call<string | null>("core.add_torrent_file", [
         `${identity.name}.torrent`,
         file.toString("base64"),
-        // move_completed: false overrides Deluge's global "Move completed to"
-        // (often set up for Radarr/Sonarr): the book stays in downloadDir, where
-        // it seeds and where BookGrab copies it from.
-        { download_location: downloadDir, move_completed: false, add_paused: false },
+        // Without a downloadDir, Deluge's own "Download to" and "Move completed
+        // to" apply, as for Radarr/Sonarr. A downloadDir pins the torrent there:
+        // move_completed: false keeps a global "Move completed to" from moving it.
+        downloadDir
+          ? { download_location: downloadDir, move_completed: false, add_paused: false }
+          : { add_paused: false },
       ]);
 
       if (isDelugeDuplicateError(body.error)) {
@@ -216,7 +227,7 @@ export function createDelugeClient(options: DelugeOptions): DownloadClient {
       await ensureConnected();
       const body = await call<Record<string, unknown>>("core.get_torrent_status", [
         hash,
-        ["name", "save_path", "is_finished", "progress", "state"],
+        ["name", "save_path", "is_finished", "state", "move_completed", "move_completed_path"],
       ]);
       if (body.error) fail("report the torrent", body.error);
       return interpretTorrentStatus(hash, body.result);

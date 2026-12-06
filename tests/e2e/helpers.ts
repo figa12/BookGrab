@@ -8,15 +8,22 @@ export interface MockTorrent {
   dir: string;
   complete: boolean;
   source: string;
-  /** Deluge only: false when the add opted out of "Move completed to". */
+  /** Deluge only: whether it moves to "Move completed to" when finished. */
   moveCompleted?: boolean;
+  /** Deluge only: downloading → downloaded → moving → done. */
+  phase?: "downloading" | "downloaded" | "moving" | "done";
 }
 
 export const mock = {
   reset: (request: APIRequestContext) => request.post(`${MOCK_ORIGIN}/__mock/reset`),
   release: (request: APIRequestContext) => request.post(`${MOCK_ORIGIN}/__mock/release`),
   /** Finish downloads in the fake client (writes the files into their download dir). */
-  complete: (request: APIRequestContext) => request.post(`${MOCK_ORIGIN}/__mock/complete`),
+  /**
+   * Finish downloads. `stage` stops a Deluge torrent part-way: "downloaded"
+   * (all bytes, not finished yet) or "moving" (finished, still being moved).
+   */
+  complete: (request: APIRequestContext, body: { hash?: string; stage?: "downloaded" | "moving" } = {}) =>
+    request.post(`${MOCK_ORIGIN}/__mock/complete`, { data: body }),
   /** Expire Deluge Web UI sessions and disconnect its daemon, like a container restart. */
   restartDeluge: (request: APIRequestContext) => request.post(`${MOCK_ORIGIN}/__mock/deluge/restart`),
   state: async (request: APIRequestContext) =>

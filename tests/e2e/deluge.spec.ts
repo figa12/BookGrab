@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { E2E_DELUGE_DIRS } from "../mock/env.mjs";
@@ -15,6 +15,10 @@ test.beforeEach(async ({ request }) => {
   rmSync(E2E_DELUGE_DIRS.library, { recursive: true, force: true });
   rmSync(E2E_DELUGE_DIRS.queueFile, { force: true });
 });
+
+// The mock Deluge's own folders ("Download to" / "Move completed to").
+const incomplete = join(E2E_DELUGE_DIRS.downloads, "incomplete");
+const completed = join(E2E_DELUGE_DIRS.downloads, "completed");
 
 const runImport = async (request: import("@playwright/test").APIRequestContext) => {
   const res = await request.post("/api/imports");
@@ -56,32 +60,34 @@ test.describe("Deluge + library import", () => {
     await expect(target).toHaveAttribute("data-grab-status", "added");
     await expect(button).toHaveText(/Added to Deluge/);
 
-    // Deluge got the .torrent file, downloading into the seeding folder.
+    // Deluge got the .torrent file with no folder of ours: its own "Download to" applies.
     const state = await mock.state(request);
     expect(state.added).toEqual([expect.stringContaining("/tor/download.php/")]);
     expect(state.torrents).toEqual([
-      expect.objectContaining({ client: "deluge", dir: join(E2E_DELUGE_DIRS.downloads, "ebooks"), complete: false }),
+      expect.objectContaining({ client: "deluge", dir: incomplete, moveCompleted: true, complete: false }),
     ]);
     const { name } = state.torrents[0];
+    const copied = join(E2E_DELUGE_DIRS.library, "ebooks", name);
+    const idle = { checked: 1, copied: 0, failed: 0, waiting: 1 };
 
     // Still downloading: nothing is copied.
-    expect((await runImport(request)).run).toEqual({ checked: 1, copied: 0, failed: 0, waiting: 1 });
-    expect(existsSync(join(E2E_DELUGE_DIRS.library, "ebooks", name))).toBe(false);
+    expect((await runImport(request)).run).toEqual(idle);
+    // All bytes there but not finished yet, then finished and being moved to
+    // "completed": still nothing, the files are about to move.
+    await mock.complete(request, { stage: "downloaded" });
+    expect((await runImport(request)).run).toEqual(idle);
+    await mock.complete(request, { stage: "moving" });
+    expect((await runImport(request)).run).toEqual(idle);
+    expect(existsSync(copied)).toBe(false);
 
-    // Finished: copied into the library, original left in place to seed.
+    // Moved into "completed": copied into the library, original left there to seed.
     await mock.complete(request);
     const after = await runImport(request);
     expect(after.run).toEqual({ checked: 1, copied: 1, failed: 0, waiting: 0 });
-    const copied = join(E2E_DELUGE_DIRS.library, "ebooks", name);
     expect(after.jobs).toEqual([expect.objectContaining({ status: "copied", copiedTo: copied })]);
     expect(readFileSync(copied, "utf8")).toContain(name);
-    // The mock Deluge has "Move completed to" on, like a Radarr/Sonarr setup;
-    // BookGrab's torrents opt out, so the book still seeds from the ebooks folder.
-    expect(existsSync(join(E2E_DELUGE_DIRS.downloads, "ebooks", name))).toBe(true);
-    expect((await mock.state(request)).torrents[0]).toMatchObject({
-      dir: join(E2E_DELUGE_DIRS.downloads, "ebooks"),
-      moveCompleted: false,
-    });
+    expect(existsSync(join(completed, name))).toBe(true);
+    expect(existsSync(join(incomplete, name))).toBe(false);
 
     // Settings show the client and the import queue.
     await page.getByRole("button", { name: "Settings" }).click();
@@ -94,7 +100,37 @@ test.describe("Deluge + library import", () => {
     assertNoErrors();
   });
 
-  test("routes audiobooks to their own download and library folders", async ({ page, request }) => {
+  test("copies only the book files of an ebook folder, and an audiobook folder whole", async ({ page, request }) => {
+    // Generated rows for this query are folder torrents: book.epub, book.pdf, cover.jpg, book.nfo, extras/notes.txt.
+    await page.goto("/?q=folder+release&lang=all");
+    await waitForSearch(page);
+    const ebook = cards(page).and(page.locator('[data-category="ebook"]')).first();
+    const audiobook = cards(page).and(page.locator('[data-category="audiobook"]')).first();
+    for (const target of [ebook, audiobook]) {
+      await target.getByTestId("grab-button").click();
+      await expect(target).toHaveAttribute("data-grab-status", "added");
+    }
+
+    await mock.complete(request);
+    expect((await runImport(request)).run).toMatchObject({ copied: 2, failed: 0 });
+    const torrents = (await mock.state(request)).torrents;
+    const [eName, aName] = torrents.map((t) => t.name);
+
+    // Grimmory gets just the books, flat; Audiobookshelf gets the whole folder.
+    expect(readdirSync(join(E2E_DELUGE_DIRS.library, "ebooks")).sort()).toEqual([`${eName}.epub`, `${eName}.pdf`]);
+    expect(readdirSync(join(E2E_DELUGE_DIRS.library, "audiobooks"))).toEqual([aName]);
+    expect(readdirSync(join(E2E_DELUGE_DIRS.library, "audiobooks", aName)).sort()).toEqual([
+      `${aName}.epub`,
+      `${aName}.nfo`,
+      `${aName}.pdf`,
+      "cover.jpg",
+      "extras",
+    ]);
+    // Both still seed, complete, from Deluge's completed folder.
+    expect(readdirSync(join(completed, eName))).toContain("cover.jpg");
+  });
+
+  test("routes audiobooks to their own library folder", async ({ page, request }) => {
     await page.goto("/?q=project+hail+mary");
     await waitForSearch(page);
     const target = card(page, "720129");
@@ -103,8 +139,9 @@ test.describe("Deluge + library import", () => {
     await expect(target).toHaveAttribute("data-grab-status", "added");
 
     const [torrent] = (await mock.state(request)).torrents;
-    expect(torrent.dir).toBe(join(E2E_DELUGE_DIRS.downloads, "audiobooks"));
+    expect(torrent.dir).toBe(incomplete);
     await mock.complete(request);
+    expect(existsSync(join(completed, torrent.name))).toBe(true);
     expect((await runImport(request)).run.copied).toBe(1);
     expect(existsSync(join(E2E_DELUGE_DIRS.library, "audiobooks", torrent.name))).toBe(true);
     // The ebook library (Grimmory) never sees audiobooks (Audiobookshelf).
