@@ -28,8 +28,5 @@ export const getMamSeedboxUrl = (): string =>
 export const getServerEnvVariables = () => {
   return {
     MAM_TOKEN: getMamToken(),
-    TRANSMISSION_URL: getEnvVariable("TRANSMISSION_URL"),
-    AUDIOBOOK_DESTINATION_PATH: getEnvVariable("AUDIOBOOK_DESTINATION_PATH"),
-    EBOOK_DESTINATION_PATH: getEnvVariable("EBOOK_DESTINATION_PATH"),
   };
 };

@@ -1,12 +1,36 @@
 import { expect, type Page, type APIRequestContext } from "@playwright/test";
 import { MOCK_ORIGIN } from "../mock/env.mjs";
 
+export interface MockTorrent {
+  client: "transmission" | "deluge";
+  hash: string;
+  name: string;
+  dir: string;
+  complete: boolean;
+  source: string;
+  /** Deluge only: whether it moves to "Move completed to" when finished. */
+  moveCompleted?: boolean;
+  /** Deluge only: downloading → downloaded → moving → done. */
+  phase?: "downloading" | "downloaded" | "moving" | "done";
+}
+
 export const mock = {
   reset: (request: APIRequestContext) => request.post(`${MOCK_ORIGIN}/__mock/reset`),
   release: (request: APIRequestContext) => request.post(`${MOCK_ORIGIN}/__mock/release`),
+  /** Finish downloads in the fake client (writes the files into their download dir). */
+  /**
+   * Finish downloads. `stage` stops a Deluge torrent part-way: "downloaded"
+   * (all bytes, not finished yet) or "moving" (finished, still being moved).
+   */
+  complete: (request: APIRequestContext, body: { hash?: string; stage?: "downloaded" | "moving" } = {}) =>
+    request.post(`${MOCK_ORIGIN}/__mock/complete`, { data: body }),
+  /** Expire Deluge Web UI sessions and disconnect its daemon, like a container restart. */
+  restartDeluge: (request: APIRequestContext) => request.post(`${MOCK_ORIGIN}/__mock/deluge/restart`),
   state: async (request: APIRequestContext) =>
     (await (await request.get(`${MOCK_ORIGIN}/__mock/state`)).json()) as {
       added: string[];
+      torrents: MockTorrent[];
+      delugeConnected: boolean;
       gatedPending: number;
       servedGated: number;
       searchCalls: number;

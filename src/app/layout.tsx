@@ -13,7 +13,7 @@ const inter = Inter({
 export const metadata: Metadata = {
   title: "BookGrab – Search and download books",
   description:
-    "Search MyAnonyMouse for ebooks and audiobooks and send them straight to your Transmission client.",
+    "Search MyAnonyMouse for ebooks and audiobooks and send them straight to your download client.",
   manifest: "/manifest.json",
   applicationName: "BookGrab",
   appleWebApp: {

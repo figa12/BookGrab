@@ -1,15 +1,21 @@
 import { defineConfig, devices } from "@playwright/test";
-import { MOCK_ORIGIN, MOCK_PORT, mockAppEnv } from "./tests/mock/env.mjs";
+import { MOCK_ORIGIN, MOCK_PORT, mockAppEnv, mockDelugeAppEnv } from "./tests/mock/env.mjs";
 
 /**
  * End-to-end tests run the production build (`next start`) against the mock
- * MAM + Transmission backend in tests/mock. No network, no real credentials.
+ * MAM + Transmission + Deluge backend in tests/mock. No network, no real
+ * credentials. The desktop and mobile projects run a server configured for
+ * Transmission; the deluge project runs a second server configured for Deluge
+ * with library import (tests/e2e/deluge.spec.ts).
  *
  * There is no such thing as a flaky test here: retries are 0 everywhere. If a
  * test fails intermittently, the test or the app has a race and must be fixed.
  */
 const APP_PORT = Number(process.env.E2E_PORT ?? 3100);
 export const APP_ORIGIN = `http://127.0.0.1:${APP_PORT}`;
+const DELUGE_APP_PORT = APP_PORT + 1;
+const DELUGE_APP_ORIGIN = `http://127.0.0.1:${DELUGE_APP_PORT}`;
+const DELUGE_SPEC = /deluge\.spec\.ts/;
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -29,8 +35,25 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   projects: [
-    { name: "desktop", use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 900 } } },
-    { name: "mobile", use: { ...devices["iPhone 14"], browserName: "chromium" } },
+    {
+      name: "desktop",
+      testIgnore: DELUGE_SPEC,
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 900 } },
+    },
+    {
+      name: "mobile",
+      testIgnore: DELUGE_SPEC,
+      use: { ...devices["iPhone 14"], browserName: "chromium" },
+    },
+    {
+      name: "deluge",
+      testMatch: DELUGE_SPEC,
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 1280, height: 900 },
+        baseURL: DELUGE_APP_ORIGIN,
+      },
+    },
   ],
   webServer: [
     {
@@ -45,6 +68,15 @@ export default defineConfig({
       command: "node scripts/start-standalone.mjs",
       url: `${APP_ORIGIN}/api/status`,
       env: { ...mockAppEnv, PORT: String(APP_PORT) },
+      reuseExistingServer: !process.env.CI,
+      timeout: 60_000,
+    },
+    {
+      // Web servers start one after another, so this never races the asset
+      // copy in start-standalone.mjs.
+      command: "node scripts/start-standalone.mjs",
+      url: `${DELUGE_APP_ORIGIN}/api/status`,
+      env: { ...mockDelugeAppEnv, PORT: String(DELUGE_APP_PORT) },
       reuseExistingServer: !process.env.CI,
       timeout: 60_000,
     },
